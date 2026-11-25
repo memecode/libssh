@@ -662,11 +662,13 @@ char *ssh_known_hosts_get_algorithms_names(ssh_session session)
  * @param[in]  line         The line to compare and parse if we have a hostname
  *                          match.
  *
- * @param[in]  entry        A pointer to store the allocated known_hosts
+ * @param[out] entry        A pointer to store the allocated known_hosts
  *                          entry structure. The user needs to free the memory
  *                          using SSH_KNOWNHOSTS_ENTRY_FREE().
  *
- * @return SSH_OK on success, SSH_ERROR otherwise.
+ * @return SSH_OK    on success,
+ *         SSH_AGAIN on host pattern mismatch or unknown key type,
+ *         SSH_ERROR otherwise.
  */
 int ssh_known_hosts_parse_line(const char *hostname,
                                const char *line,
@@ -680,6 +682,11 @@ int ssh_known_hosts_parse_line(const char *hostname,
     enum ssh_keytypes_e key_type;
     int match = 0;
     int rc = SSH_OK;
+
+    if (entry == NULL) {
+        return SSH_ERROR;
+    }
+    *entry = NULL;
 
     known_host = strdup(line);
     if (known_host == NULL) {
@@ -784,7 +791,7 @@ int ssh_known_hosts_parse_line(const char *hostname,
     key_type = ssh_key_type_from_name(p);
     if (key_type == SSH_KEYTYPE_UNKNOWN) {
         SSH_LOG(SSH_LOG_TRACE, "key type '%s' unknown!", p);
-        rc = SSH_ERROR;
+        rc = SSH_AGAIN;
         goto out;
     }
 

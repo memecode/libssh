@@ -81,20 +81,20 @@ static void sftp_ext_free(sftp_ext ext)
         return;
     }
 
-    if (ext->count > 0) {
-        if (ext->name != NULL) {
-            for (i = 0; i < ext->count; i++) {
-                SAFE_FREE(ext->name[i]);
-            }
-            SAFE_FREE(ext->name);
+    /* The arrays can be allocated while count is still 0 (when growing the
+     * second one failed in sftp_init()) */
+    if (ext->name != NULL) {
+        for (i = 0; i < ext->count; i++) {
+            SAFE_FREE(ext->name[i]);
         }
+        SAFE_FREE(ext->name);
+    }
 
-        if (ext->data != NULL) {
-            for (i = 0; i < ext->count; i++) {
-                SAFE_FREE(ext->data[i]);
-            }
-            SAFE_FREE(ext->data);
+    if (ext->data != NULL) {
+        for (i = 0; i < ext->count; i++) {
+            SAFE_FREE(ext->data[i]);
         }
+        SAFE_FREE(ext->data);
     }
 
     SAFE_FREE(ext);
@@ -529,6 +529,8 @@ int sftp_init(sftp_session sftp)
                 "SFTP server extension: %s, version: %s",
                 ext_name, ext_data);
 
+        /* Grow both arrays before storing the new entry, so that on failure
+         * the strings are not owned by the arrays yet */
         count++;
         tmp = realloc(sftp->ext->name, count * sizeof(char *));
         if (tmp == NULL) {
@@ -538,8 +540,6 @@ int sftp_init(sftp_session sftp)
             sftp_set_error(sftp, SSH_FX_FAILURE);
             return -1;
         }
-
-        tmp[count - 1] = ext_name;
         sftp->ext->name = tmp;
 
         tmp = realloc(sftp->ext->data, count * sizeof(char *));
@@ -550,10 +550,10 @@ int sftp_init(sftp_session sftp)
             sftp_set_error(sftp, SSH_FX_FAILURE);
             return -1;
         }
-
-        tmp[count - 1] = ext_data;
         sftp->ext->data = tmp;
 
+        sftp->ext->name[count - 1] = ext_name;
+        sftp->ext->data[count - 1] = ext_data;
         sftp->ext->count = count;
 
         rc = ssh_buffer_unpack(packet->payload, "s", &ext_name);
@@ -778,6 +778,7 @@ sftp_dir sftp_opendir(sftp_session sftp, const char *path)
                 dir = calloc(1, sizeof(struct sftp_dir_struct));
                 if (dir == NULL) {
                     ssh_set_error_oom(sftp->session);
+                    SSH_STRING_FREE(file->handle);
                     free(file);
                     return NULL;
                 }
@@ -785,7 +786,9 @@ sftp_dir sftp_opendir(sftp_session sftp, const char *path)
                 dir->sftp = sftp;
                 dir->name = strdup(path);
                 if (dir->name == NULL) {
+                    ssh_set_error_oom(sftp->session);
                     SAFE_FREE(dir);
+                    SSH_STRING_FREE(file->handle);
                     SAFE_FREE(file);
                     return NULL;
                 }
@@ -1148,10 +1151,10 @@ sftp_file sftp_open(sftp_session sftp,
         return NULL;
     case SSH_FXP_HANDLE:
         handle = parse_handle_msg(msg);
+        sftp_message_free(msg);
         if (handle == NULL) {
             return NULL;
         }
-        sftp_message_free(msg);
         if ((flags & O_APPEND) == O_APPEND) {
             stat_data = sftp_stat(sftp, file);
             if (stat_data == NULL) {
@@ -2624,7 +2627,8 @@ int sftp_fsync(sftp_file file)
 
     rc = sftp_recv_response_msg(sftp, id, true, &msg);
     if (rc != SSH_OK) {
-        return -1;
+        rc = -1;
+        goto done;
     }
 
     /* By specification, this command only returns SSH_FXP_STATUS */
